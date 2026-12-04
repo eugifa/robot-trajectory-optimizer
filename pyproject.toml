@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=70"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "robot-trajectory-optimizer"
+version = "0.1.0"
+description = "Optimize reference waypoints for a torque-limited differential-drive robot."
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "numpy==2.2.6",
+    "scipy==1.15.3",
+]
+
+[project.scripts]
+robot-trajectory-optimizer = "robot_trajectory_optimizer.cli:main"
+
+[tool.setuptools.package-data]
+robot_trajectory_optimizer = ["simulator.html"]

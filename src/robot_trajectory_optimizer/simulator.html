@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Robot trajectory optimizer</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #eeede6;
+      --surface: #fffefa;
+      --map: #f7f6ef;
+      --ink: #1d312d;
+      --muted: #54635a;
+      --border: #d7dad0;
+      --grid: #dce0d4;
+      --edge: #85938a;
+      --obstacle: #89978d;
+      --obstacle-edge: #65756a;
+      --buffer: #e4e6d9;
+      --teal: #00796a;
+      --teal-dark: #005e53;
+      --teal-light: #e5f1eb;
+      --rust: #a74b29;
+      --rust-light: #f6e8df;
+      font: 16px/1.45 system-ui, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); }
+    button, input { font: inherit; }
+    ::selection { background: #add9c9; color: var(--ink); }
+    :focus-visible { outline: 2px solid var(--teal); outline-offset: 3px; }
+    .page { width: min(96%, 1440px); margin: 0 auto; padding: 2.4rem 1.65rem; }
+    .page-header {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: .75rem 1.5rem;
+      padding-bottom: 1.35rem;
+      border-bottom: 1px solid #c9cfc5;
+      margin-bottom: 1.4rem;
+    }
+
+    h1, h2, p { margin: 0; }
+    h1 { font-size: 2rem; line-height: 1.12; font-weight: 720; letter-spacing: -.035em; }
+    h2 { font-size: 1.075rem; line-height: 1.3; font-weight: 700; letter-spacing: -.015em; }
+    .run { display: flex; align-items: center; gap: .8rem; font-size: .875rem; }
+    .run span { color: var(--muted); padding-left: .8rem; border-left: 1px solid #bfc7bd; }
+
+    .workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(18.5rem, 27%); gap: 1.15rem; align-items: start; }
+    .map-panel, .details { border: 1px solid var(--border); border-radius: .875rem; background: var(--surface); min-width: 0; }
+    .map-panel { overflow: hidden; }
+    .map-header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .65rem 1.5rem;
+      align-items: baseline;
+      justify-content: space-between;
+      padding: .9rem 1.15rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .map-header p { color: var(--muted); font-size: .8125rem; }
+    figure { margin: 0; }
+    canvas { display: block; width: 100%; height: clamp(20rem, 54vh, 36rem); background: var(--map); }
+    .legend {
+      list-style: none;
+      margin: 0;
+      padding: .75rem 1.15rem;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: .45rem 1.1rem;
+      color: var(--muted);
+      font-size: .8125rem;
+      border-top: 1px solid var(--border);
+    }
+    .legend li { display: flex; gap: .45rem; align-items: center; white-space: nowrap; }
+    .legend [hidden] { display: none; }
+    .legend-mark { display: inline-block; flex: none; width: 1.3rem; }
+    .initial-mark { border-top: 2px dashed var(--rust); }
+    .selected-mark { border-top: 3px solid var(--teal); }
+    .reference-mark { border-top: 2px dotted var(--muted); position: relative; }
+    .reference-mark::after {
+      content: "";
+      position: absolute;
+      width: .3rem;
+      height: .3rem;
+      left: .5rem;
+      top: -.21rem;
+      background: var(--surface);
+      border: 1px solid var(--muted);
+      border-radius: 50%;
+    }
+    .obstacle-mark {
+      width: .9rem;
+      height: .9rem;
+      margin: 0 .2rem;
+      background: var(--obstacle);
+      border: 1px solid var(--obstacle-edge);
+      border-radius: 50%;
+      box-shadow: 0 0 0 3px var(--buffer);
+    }
+    .boundary-mark { height: .7rem; border: 1px dashed var(--edge); background: var(--buffer); }
+
+    .playback {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 1rem;
+      align-items: end;
+      padding: .85rem 1.15rem 1.05rem;
+      border-top: 1px solid var(--border);
+    }
+    .play {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: .55rem;
+      min-height: 2.55rem;
+      min-width: 6rem;
+      padding: .5rem .85rem;
+      background: var(--teal-dark);
+      border: 1px solid var(--teal-dark);
+      border-radius: .5rem;
+      color: white;
+      font-size: .875rem;
+      font-weight: 650;
+      cursor: pointer;
+    }
+    .play:hover { background: #004a42; }
+    .play:active { background: #003b34; }
+    .play:disabled { opacity: .46; cursor: default; }
+    .play-icon { display: inline-block; width: .7rem; height: .75rem; border: .375rem solid transparent; border-right: 0; border-left: .58rem solid currentColor; }
+    [data-playing="true"] .play-icon { border: 0; border-inline: .18rem solid currentColor; }
+    .slider-line { display: flex; justify-content: space-between; align-items: baseline; gap: .8rem; }
+    label { color: var(--ink); font-size: .8125rem; font-weight: 630; }
+    output, .run span, td { font-variant-numeric: tabular-nums; }
+    output { color: var(--muted); font-size: .8125rem; }
+    input[type="range"] {
+      accent-color: var(--teal);
+      width: 100%;
+      height: 1.5rem;
+      display: block;
+      margin: .15rem 0 0;
+      cursor: pointer;
+    }
+
+    .details section { padding: 1.05rem 1.15rem; }
+    .details section + section { border-top: 1px solid var(--border); }
+    .selection { margin-top: .9rem; }
+    .metrics { width: 100%; border-collapse: collapse; margin-top: .65rem; font-size: .8125rem; }
+    .metrics th, .metrics td { border-bottom: 1px solid var(--border); padding: .52rem 0; }
+    .metrics tr:last-child > * { border-bottom: none; }
+    .metrics th:first-child { text-align: left; }
+    .metrics thead th { font-size: .75rem; color: var(--muted); font-weight: 650; }
+    .metrics th, .metrics td { text-align: right; white-space: nowrap; }
+    .metrics th[scope="row"] { color: var(--muted); font-weight: 520; padding-right: .4rem; white-space: normal; }
+    .metrics td { padding-left: .5rem; }
+    .metrics td:last-child, .metrics thead th:last-child { color: var(--teal-dark); font-weight: 670; }
+
+    .status {
+      display: inline-block;
+      width: fit-content;
+      max-width: 100%;
+      background: var(--teal-light);
+      color: var(--teal-dark);
+      border-radius: .375rem;
+      padding: .21rem .48rem;
+      font-size: .8125rem;
+      font-weight: 650;
+    }
+    .status[data-ok="false"] { background: var(--rust-light); color: #893b20; }
+    .solver-copy, .constraint-copy { margin-top: .55rem; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+    .solver-status { margin-top: .65rem; }
+
+    @media (max-width: 950px) {
+      .page { width: 100%; padding-inline: 1.25rem; }
+      .workspace { grid-template-columns: minmax(0, 1fr) minmax(16rem, 29%); gap: .8rem; }
+      .details section { padding-inline: .85rem; }
+    }
+    @media (max-width: 850px) {
+      .page { padding: 1.35rem .85rem; }
+      .page-header { padding-bottom: .95rem; margin-bottom: .85rem; }
+      h1 { font-size: 1.65rem; }
+      .workspace { grid-template-columns: minmax(0, 1fr); gap: .85rem; }
+      .map-header, .legend, .playback, .details section { padding-inline: .85rem; }
+      canvas { height: clamp(13.5rem, 63vw, 23rem); }
+    }
+    @media (max-width: 385px) {
+      .map-header { gap: .25rem .75rem; }
+      .legend { gap: .35rem .75rem; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="page-header">
+      <h1>Robot trajectory optimizer</h1>
+      <p class="run"><strong id="scenario-name"></strong><span id="seed"></span></p>
+    </header>
+
+    <div class="workspace">
+      <section class="map-panel" aria-labelledby="map-title">
+        <div class="map-header">
+          <h2 id="map-title">Trajectory map</h2>
+          <p>Differential-drive simulation</p>
+        </div>
+        <figure>
+          <canvas id="map" role="img"></canvas>
+          <figcaption>
+            <ul class="legend">
+              <li><span class="legend-mark initial-mark" aria-hidden="true"></span>Initial drive</li>
+              <li id="active-legend">
+                <span class="legend-mark selected-mark" aria-hidden="true"></span>
+                <span id="active-legend-label"></span>
+              </li>
+              <li><span class="legend-mark reference-mark" aria-hidden="true"></span>Waypoint references</li>
+              <li>
+                <span class="legend-mark obstacle-mark" id="obstacle-mark" aria-hidden="true"></span>
+                <span id="obstacle-label">Obstacle and clearance buffer</span>
+              </li>
+            </ul>
+          </figcaption>
+        </figure>
+
+        <div class="playback">
+          <button class="play" id="play" type="button" data-playing="false">
+            <span class="play-icon" aria-hidden="true"></span>
+            <span id="play-label">Play</span>
+          </button>
+          <div>
+            <div class="slider-line">
+              <label for="time">Drive playback</label>
+              <output id="time-output" for="time" aria-live="off"></output>
+            </div>
+            <input id="time" type="range" min="0" max="1000" step="1" value="1000">
+          </div>
+        </div>
+      </section>
+
+      <aside class="details" aria-label="Run details">
+        <section aria-labelledby="comparison-title">
+          <h2 id="comparison-title">Plan comparison</h2>
+          <div class="selection">
+            <div class="slider-line">
+              <label for="iteration">Solver stage</label>
+              <output id="iteration-output" for="iteration"></output>
+            </div>
+            <input id="iteration" type="range" min="0" step="1">
+          </div>
+          <table class="metrics" aria-label="Initial and selected plan measurements">
+            <thead>
+              <tr><th scope="col">Measurement</th><th scope="col">Initial</th><th scope="col">Selected</th></tr>
+            </thead>
+            <tbody id="metrics"></tbody>
+          </table>
+        </section>
+
+        <section aria-labelledby="constraints-title">
+          <h2 id="constraints-title">Selected constraints</h2>
+          <p class="status solver-status" id="constraint-status" role="status"></p>
+          <p class="constraint-copy" id="constraint-copy"></p>
+          <p class="constraint-copy" id="constraint-limits"></p>
+        </section>
+
+        <section aria-labelledby="solver-title">
+          <h2 id="solver-title">Solver result</h2>
+          <p class="status solver-status" id="solver-status"></p>
+          <p class="solver-copy" id="solver-copy"></p>
+        </section>
+      </aside>
+    </div>
+    <noscript><p>Enable JavaScript in your browser to view this simulation.</p></noscript>
+  </main>
+
+  <script type="application/json" id="run-data"><!-- RUN_DATA --></script>
+  <script>
+    const run = JSON.parse(document.getElementById("run-data").textContent);
+    const byId = (id) => document.getElementById(id);
+    const canvas = byId("map");
+    const ctx = canvas.getContext("2d");
+    const timeSlider = byId("time");
+    const stageSlider = byId("iteration");
+    const playButton = byId("play");
+    const initial = run.candidates[0];
+    const finalIndex = run.candidates.length - 1;
+    const finalLabel = run.solver_success && run.candidates[finalIndex].feasible ? "Optimized drive" : "Final drive";
+    const scenarioName = run.name.replaceAll("-", " ").replace(/^./, (letter) => letter.toUpperCase());
+    const [xmin, xmax, ymin, ymax] = run.bounds;
+    const safetyRadius = run.robot_radius + run.margin;
+    const styles = getComputedStyle(document.documentElement);
+    const color = Object.fromEntries(
+      ["map", "grid", "edge", "obstacle", "obstacle-edge", "buffer", "ink", "muted", "teal", "teal-dark", "rust", "surface"]
+        .map((key) => [key, styles.getPropertyValue("--" + key).trim()])
+    );
+    const metrics = [
+      { label: "Path length", key: "distance", unit: "m", precision: 2 },
+      { label: "Min. clearance", key: "clearance", unit: "m", precision: 4 },
+      { label: "Dwell goal error", key: "goal_error", unit: "m", precision: 3, dwell: true },
+      { label: "Dwell wheel speed", key: "wheel_speed", unit: "rad/s", precision: 3, dwell: true },
+      { label: "Objective", key: "objective", unit: "", precision: 2 },
+    ];
+
+    const view = { index: finalIndex, time: 0, animation: null, frameStart: 0 };
+    const selected = () => run.candidates[view.index];
+    const duration = () => selected().times.at(-1);
+    const measure = (value, { unit, precision }) =>
+      unit ? value.toFixed(precision) + " " + unit : value.toFixed(precision);
+
+    byId("scenario-name").textContent = scenarioName;
+    byId("seed").textContent = "Seed " + run.seed;
+    if (!run.obstacles.length) {
+      byId("obstacle-mark").classList.replace("obstacle-mark", "boundary-mark");
+      byId("obstacle-label").textContent = "Clearance buffer";
+    }
+    byId("solver-status").textContent = run.solver_success ? "Converged" : "Did not converge";
+    byId("solver-status").dataset.ok = run.solver_success;
+    byId("solver-copy").textContent = run.solver_success
+      ? (finalIndex - 1) + " recorded solver iterations."
+      : run.solver_message;
+    byId("constraint-limits").textContent =
+      "Keep " + run.margin.toFixed(2) + " m of clearance. During the last " + run.dwell + " s, stay within "
+      + run.goal_tolerance.toFixed(2) + " m of the goal and keep both wheel speeds at or below "
+      + run.wheel_tolerance.toFixed(2) + " rad/s.";
+    stageSlider.max = finalIndex;
+
+    function selectCandidate(index) {
+      pause();
+      view.index = index;
+      view.time = duration();
+      stageSlider.value = index;
+      const isInitial = index === 0;
+      const stage = isInitial ? "Initial"
+        : index === finalIndex ? "Final"
+        : "Iteration " + index + " of " + (finalIndex - 1);
+      const candidate = selected();
+      const driveLabel = index === finalIndex ? finalLabel : "Iteration drive";
+
+      byId("iteration-output").textContent = stage;
+      stageSlider.setAttribute("aria-valuetext", stage);
+      byId("active-legend").hidden = isInitial;
+      byId("active-legend-label").textContent = driveLabel;
+      canvas.setAttribute("aria-label", scenarioName + " map with start, goal, obstacles, waypoint references "
+        + "and " + (isInitial ? "the initial drive." : "the initial drive compared with the " + driveLabel.toLowerCase() + "."));
+
+      byId("constraint-status").textContent = candidate.feasible ? "Feasible" : "Infeasible";
+      byId("constraint-status").dataset.ok = candidate.feasible;
+      byId("constraint-copy").textContent = candidate.reason.replace(/^./, (letter) => letter.toUpperCase()) + ".";
+      byId("constraint-copy").hidden = candidate.feasible;
+      byId("metrics").replaceChildren(...metrics.map((metric) => {
+        const row = document.createElement("tr");
+        const label = document.createElement("th");
+        label.scope = "row";
+        label.textContent = metric.label;
+        if (metric.dwell) label.title = "Maximum during the last " + run.dwell + " s";
+        row.append(label);
+        for (const drive of [initial, candidate]) {
+          row.insertCell().textContent = measure(drive[metric.key], metric);
+        }
+        return row;
+      }));
+      renderFrame();
+    }
+
+    function poseAt({ states, times }, time) {
+      if (time <= times[0]) return states[0];
+      if (time >= times.at(-1)) return states.at(-1);
+
+      let left = 0;
+      let right = times.length - 1;
+      while (right - left > 1) {
+        const middle = Math.floor((left + right) / 2);
+        if (times[middle] <= time) left = middle;
+        else right = middle;
+      }
+      const ratio = (time - times[left]) / (times[right] - times[left]);
+      const [x, y, angle] = states[left];
+      const [nextX, nextY, nextAngle] = states[right];
+      const turn = nextAngle - angle;
+      return [
+        x + (nextX - x) * ratio,
+        y + (nextY - y) * ratio,
+        angle + Math.atan2(Math.sin(turn), Math.cos(turn)) * ratio,
+      ];
+    }
+
+    function line(points, stroke, weight, dash = []) {
+      if (!points.length) return;
+      ctx.beginPath();
+      ctx.moveTo(...points[0]);
+      for (let index = 1; index < points.length; index += 1) {
+        ctx.lineTo(...points[index]);
+      }
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = weight;
+      ctx.setLineDash(dash);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    function circle(x, y, radius, fill, stroke, width = 1) {
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, 2 * Math.PI);
+      if (fill) {
+        ctx.fillStyle = fill;
+        ctx.fill();
+      }
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = width;
+        ctx.stroke();
+      }
+    }
+
+    function drawGrid({ left, right, top, bottom, point, compact }) {
+      ctx.fillStyle = color.surface;
+      ctx.fillRect(left, top, right - left, bottom - top);
+      const divisions = compact ? 6 : 10;
+      const minimumStep = Math.max(xmax - xmin, ymax - ymin) / divisions;
+      const step = [0.25, 0.5, 1, 2, 5, 10, 25, 50].find((candidate) => candidate >= minimumStep)
+        ?? Math.ceil(minimumStep);
+      ctx.font = "11px system-ui, sans-serif";
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "center";
+
+      for (let x = Math.ceil(xmin / step) * step; x <= xmax; x += step) {
+        const [px] = point([x, ymin]);
+        line([[px, top], [px, bottom]], color.grid, 1);
+        ctx.fillStyle = color.muted;
+        ctx.fillText(x, px, bottom + 13);
+      }
+
+      ctx.textAlign = "right";
+      for (let y = Math.ceil(ymin / step) * step; y <= ymax; y += step) {
+        const [, py] = point([xmin, y]);
+        line([[left, py], [right, py]], color.grid, 1);
+        ctx.fillStyle = color.muted;
+        ctx.fillText(y, left - 7, py);
+      }
+
+      ctx.strokeStyle = color.edge;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(left, top, right - left, bottom - top);
+      ctx.fillStyle = color.muted;
+      ctx.textAlign = "left";
+      ctx.fillText("y (m)", left, top - 12);
+      ctx.textAlign = "right";
+      ctx.fillText("x (m)", right, bottom + 27);
+    }
+
+    function drawObstacles({ left, right, top, bottom, point, scale }) {
+      const inset = safetyRadius * scale;
+      ctx.fillStyle = color.buffer;
+      ctx.globalAlpha = .55;
+      ctx.fillRect(left, top, right - left, inset);
+      ctx.fillRect(left, bottom - inset, right - left, inset);
+      ctx.fillRect(left, top + inset, inset, bottom - top - 2 * inset);
+      ctx.fillRect(right - inset, top + inset, inset, bottom - top - 2 * inset);
+      for (const [x, y, radius] of run.obstacles) {
+        circle(...point([x, y]), (radius + safetyRadius) * scale, color.buffer);
+      }
+      ctx.globalAlpha = 1;
+      for (const [x, y, radius] of run.obstacles) {
+        circle(...point([x, y]), radius * scale, color.obstacle, color["obstacle-edge"]);
+      }
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = color.edge;
+      ctx.setLineDash([3, 5]);
+      ctx.strokeRect(left + inset, top + inset, right - left - 2 * inset, bottom - top - 2 * inset);
+      for (const [x, y, radius] of run.obstacles) {
+        circle(...point([x, y]), (radius + safetyRadius) * scale, null, color.edge);
+      }
+      ctx.setLineDash([]);
+    }
+
+    function drawReference(candidate, stroke, point) {
+      const waypoints = candidate.waypoints.map(point);
+      ctx.globalAlpha = .78;
+      line(waypoints, stroke, 1.4, [1, 4]);
+      for (const [x, y] of waypoints) {
+        circle(x, y, 3.2, color.surface, stroke, 1.35);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function drawDrive(candidate, stroke, weight, dash, point) {
+      line(candidate.states.map(point), stroke, weight, dash);
+    }
+
+    function drawMarker(position, title, isGoal, { point, scale, right, top }, pose) {
+      const [x, y] = point(position);
+      const covered = Math.hypot(position[0] - pose[0], position[1] - pose[1]) < run.robot_radius;
+      if (!covered) {
+        circle(x, y, isGoal ? 6.5 : 4.5, color.surface, color.ink, 1.6);
+        if (isGoal) circle(x, y, 2.5, color.ink);
+      }
+
+      const offset = Math.max(run.robot_radius * scale * .75, 12);
+      const placeLeft = right - x < 45 + offset;
+      const labelX = x + (placeLeft ? -offset : offset);
+      const labelY = y + (y - top < 10 + offset ? offset : -offset);
+      ctx.font = "650 11px system-ui, sans-serif";
+      ctx.textBaseline = "middle";
+      ctx.textAlign = placeLeft ? "right" : "left";
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = color.surface;
+      ctx.strokeText(title, labelX, labelY);
+      ctx.fillStyle = color.ink;
+      ctx.fillText(title, labelX, labelY);
+    }
+
+    function drawRobot([x, y, heading], { point, scale }) {
+      const radius = run.robot_radius * scale;
+      const stroke = view.index === 0 ? color.rust : color["teal-dark"];
+      ctx.save();
+      ctx.translate(...point([x, y]));
+      ctx.rotate(-heading);
+      circle(0, 0, radius, color.surface, stroke, 1.6);
+      ctx.fillStyle = stroke;
+      ctx.fillRect(-radius * .45, -radius * .76, .9 * radius, .22 * radius);
+      ctx.fillRect(-radius * .45, radius * .54, .9 * radius, .22 * radius);
+      ctx.beginPath();
+      ctx.moveTo(radius * .65, 0);
+      ctx.lineTo(-radius * .32, -radius * .36);
+      ctx.lineTo(-radius * .32, radius * .36);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawMap() {
+      const width = canvas.clientWidth;
+      const height = canvas.clientHeight;
+      if (width < 55 || height < 55) return;
+      const density = window.devicePixelRatio || 1;
+      const pixelWidth = Math.round(width * density);
+      const pixelHeight = Math.round(height * density);
+      if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+      if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+      ctx.setTransform(pixelWidth / width, 0, 0, pixelHeight / height, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      const scale = Math.min((width - 54) / (xmax - xmin), (height - 66) / (ymax - ymin));
+      const plotWidth = (xmax - xmin) * scale;
+      const plotHeight = (ymax - ymin) * scale;
+      const left = (width - plotWidth) / 2 + 5;
+      const top = (height - plotHeight) / 2 - 7;
+      const bottom = top + plotHeight;
+      const plot = {
+        left, top, bottom, right: left + plotWidth, scale, compact: width < 500,
+        point: ([x, y]) => [left + (x - xmin) * scale, bottom - (y - ymin) * scale],
+      };
+      const pose = poseAt(selected(), view.time);
+
+      drawGrid(plot);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top);
+      ctx.clip();
+      drawObstacles(plot);
+      drawReference(initial, color.rust, plot.point);
+      if (view.index !== 0) drawReference(selected(), color["teal-dark"], plot.point);
+      drawDrive(initial, color.rust, 2.55, [7, 5], plot.point);
+      if (view.index !== 0) drawDrive(selected(), color.teal, 3.2, [], plot.point);
+      drawRobot(pose, plot);
+      ctx.restore();
+      drawMarker(run.start, "Start", false, plot, pose);
+      drawMarker(run.goal, "Goal", true, plot, pose);
+    }
+
+    function renderFrame() {
+      const total = duration();
+      const timeLabel = view.time.toFixed(1) + " / " + total.toFixed(1) + " s";
+      timeSlider.value = total ? Math.round((view.time / total) * Number(timeSlider.max)) : 0;
+      timeSlider.disabled = total === 0;
+      playButton.disabled = total === 0;
+      timeSlider.setAttribute("aria-valuetext", timeLabel);
+      byId("time-output").textContent = timeLabel;
+      drawMap();
+    }
+
+    function pause() {
+      if (view.animation !== null) cancelAnimationFrame(view.animation);
+      view.animation = null;
+      playButton.dataset.playing = "false";
+      byId("play-label").textContent = "Play";
+    }
+
+    function animate(frameTime) {
+      view.time = Math.min(duration(), (frameTime - view.frameStart) / 1000);
+      renderFrame();
+      if (view.time < duration()) view.animation = requestAnimationFrame(animate);
+      else pause();
+    }
+
+    playButton.addEventListener("click", () => {
+      if (view.animation !== null) {
+        pause();
+        return;
+      }
+      if (view.time >= duration()) view.time = 0;
+      view.frameStart = performance.now() - 1000 * view.time;
+      playButton.dataset.playing = "true";
+      byId("play-label").textContent = "Pause";
+      view.animation = requestAnimationFrame(animate);
+      renderFrame();
+    });
+
+    timeSlider.addEventListener("input", () => {
+      pause();
+      view.time = duration() * Number(timeSlider.value) / Number(timeSlider.max);
+      renderFrame();
+    });
+    stageSlider.addEventListener("input", () => selectCandidate(Number(stageSlider.value)));
+    new ResizeObserver(drawMap).observe(canvas);
+    selectCandidate(finalIndex);
+  </script>
+</body>
+</html>
