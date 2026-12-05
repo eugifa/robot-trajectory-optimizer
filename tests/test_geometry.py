@@ -2,12 +2,13 @@ import unittest
 
 import numpy as np
 
-from robot_trajectory_optimizer.geometry import Scenario, assess, safety_margins
-from robot_trajectory_optimizer.vehicle import Rollout
+from robot_trajectory_optimizer.planning.feasibility import assess
+from robot_trajectory_optimizer.planning.geometry import Scenario, obstacle_clearances, safety_margins
+from robot_trajectory_optimizer.simulator.runner import Rollout
 
 
-def scenario(*, obstacles=(), bounds=(-3.0, 3.0, -3.0, 3.0), goal=(1.0, 0.0)):
-    return Scenario("test", (-1.0, 0.0, 0.0), goal, bounds, obstacles, ((-1.0, 0.0), goal))
+def scenario(*, obstacles=(), walls=(), bounds=(-3.0, 3.0, -3.0, 3.0), goal=(1.0, 0.0)):
+    return Scenario("test", (-1.0, 0.0, 0.0), goal, bounds, obstacles, walls)
 
 
 def trajectory(times, states):
@@ -19,6 +20,24 @@ def trajectory(times, states):
 
 
 class GeometryTests(unittest.TestCase):
+    def test_swept_wall_detects_crossing_between_clear_samples(self):
+        test_scenario = scenario(walls=((-0.25, 0.25, -1.0, 1.0),))
+        ends = [(-1, 0), (1, 0)]
+        np.testing.assert_allclose(obstacle_clearances(test_scenario, ends), [[0.40], [0.40]])
+        self.assertAlmostEqual(safety_margins(test_scenario, ends)[0], -0.80)
+
+    def test_swept_wall_uses_the_rounded_footprint_at_a_corner(self):
+        test_scenario = scenario(walls=((1.0, 2.0, 1.0, 2.0),))
+        ends = [(-0.5, 1.5), (1.5, -0.5)]
+        self.assertAlmostEqual(safety_margins(test_scenario, ends)[0], np.sqrt(0.5) - 0.55)
+
+    def test_stationary_and_parallel_wall_clearances(self):
+        test_scenario = scenario(obstacles=((-2.0, 0.0, 0.1),), walls=((-1.0, 1.0, -0.2, 0.2),))
+        np.testing.assert_allclose(obstacle_clearances(test_scenario, [(0, 0)]), [[1.55, -0.55]])
+        for path in ([(0, 0)], [(0, 0), (0, 0)]):
+            self.assertAlmostEqual(safety_margins(test_scenario, path)[1], -0.75)
+        self.assertAlmostEqual(safety_margins(test_scenario, [(-2, 0.75), (2, 0.75)])[1], 0.0)
+
     def test_swept_disc_collision_between_clear_samples(self):
         test_scenario = scenario(obstacles=((0.0, 0.0, 0.25),))
         run = trajectory(

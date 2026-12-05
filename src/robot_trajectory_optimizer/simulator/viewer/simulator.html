@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Optimal Trajectory Simulation</title>
+  <style>
+    :root {
+      color-scheme: light; --ink: #182529; --muted: #50636a; --rule: #d3dddf;
+      --field: #172a32; --route: #77ecce; --rrt: #f0bf78;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: var(--ink); background: #f9faf9; font-variant-numeric: tabular-nums;
+    }
+    * { box-sizing: border-box }
+    body, h1, h2, p, figure { margin: 0 }
+    input, button { font: inherit; cursor: pointer }
+    :focus-visible { outline: 3px solid #238dbc; outline-offset: 3px }
+    [hidden] { display: none !important }
+    main { max-width: 1540px; margin: auto; padding: 28px clamp(20px, 3.5vw, 56px) 25px }
+    .section-head, .map-head, .layers, .transport, .method-picker { display: flex; align-items: center }
+    header { margin-bottom: 22px }
+    h1 { font-size: clamp(29px, 3vw, 44px); font-weight: 580; letter-spacing: -.05em; line-height: 1.12 }
+    h2 { font-size: 19px; font-weight: 590; letter-spacing: -.025em }
+    .workspace { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(330px, .95fr);
+      gap: clamp(20px, 2.6vw, 40px); align-items: start }
+    .field { background: var(--field); color: #f1f7f5; border-radius: 6px; overflow: hidden }
+    .map-head { padding: 12px 19px 0; gap: 18px; justify-content: space-between; flex-wrap: wrap }
+    #map-name { font-size: 15px; font-weight: 550 }
+    .method-picker { gap: 14px; border: 0; margin: 0; padding: 0; font-size: 13px }
+    .method-picker label { display: flex; align-items: center; gap: 6px; cursor: pointer }
+    .method-picker input { margin: 0; accent-color: var(--route); color-scheme: dark }
+    .method-picker label + label input { accent-color: var(--rrt) }
+    .method-picker label:has(input:disabled) { opacity: .6; cursor: default }
+    .swatch { display: inline-block; width: 21px; border-top: 2px solid var(--route) }
+    .rrt { border-top: 2px dashed var(--rrt) }
+    .swatch.failed { border-top: 2px dotted #e99e91 }
+    #map { display: block; width: 100%; aspect-ratio: 1.8; max-height: max(265px, calc(100svh - 350px)) }
+    .layers { justify-content: flex-end; gap: 17px; color: #dae6e5; flex-wrap: wrap; font-size: 12px; padding: 0 19px 6px }
+    .layers label { display: inline-flex; align-items: center; gap: 6px; min-height: 29px; cursor: pointer }
+    .layers input { margin: 0; width: 13px; height: 13px; accent-color: var(--route); color-scheme: dark }
+    .transport { background: #0e2028; gap: 15px; padding: 10px 19px }
+    #play { display: inline-flex; justify-content: center; align-items: center; gap: 7px; min-width: 76px; min-height: 33px;
+      border: none; border-radius: 4px; background: #d6f5eb; color: #12362f; font-size: 14px; font-weight: 620 }
+    #play:hover { background: white } #play svg { width: 11px; height: 11px; fill: currentColor }
+    #play[data-playing="false"] .pause-icon, #play[data-playing="true"] .play-icon { display: none }
+    .transport input { flex: 1; min-width: 30px; accent-color: var(--route) }
+    #time-output { font-size: 13px; white-space: nowrap }
+    .section-head { justify-content: space-between; gap: 10px; margin-bottom: 6px }
+    .section-head span { color: var(--muted); font-size: 13px }
+    #signals svg { display: block; width: 100%; height: auto; max-height: max(320px, calc(100svh - 285px)); cursor: crosshair; touch-action: pan-y }
+    .result { margin-top: 19px; border-top: 1px solid var(--rule); padding-top: 14px }
+    .table-scroll { overflow-x: auto }
+    table { width: 100%; border-collapse: collapse; font-size: 13px }
+    th, td { padding: 9px 9px; text-align: right }
+    th { font-weight: 550 } tr > :first-child { padding-left: 0; text-align: left }
+    tr > :last-child { padding-right: 0 }
+    thead { color: var(--muted) } tbody tr { border-top: 1px solid var(--rule) }
+    td[data-ok="false"] { color: #933d21 }
+    @media (max-width: 750px) {
+      main { padding: 20px 14px }
+      .workspace { grid-template-columns: 1fr } #signals svg { max-height: 490px }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Optimal Trajectory Simulation</h1>
+    </header>
+    <div class="workspace">
+      <section class="field" aria-label="Trajectory map and playback">
+        <div class="map-head">
+          <h2 id="map-name"></h2>
+          <div class="method-picker" role="radiogroup" aria-label="Drive to replay" id="methods"></div>
+        </div>
+        <canvas id="map" role="img"></canvas>
+        <div class="layers">
+          <label><input id="direct-path" type="checkbox">Direct drive</label>
+          <label><input id="references" type="checkbox" checked>Waypoints</label>
+          <label><input id="buffers" type="checkbox" checked>Clearance limits</label>
+        </div>
+        <div class="transport">
+          <button id="play" type="button" data-playing="false">
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path class="play-icon" d="M2 1L11 6L2 11Z"/><path class="pause-icon" d="M2 1H5V11H2ZM7 1H10V11H7Z"/></svg>
+            <span id="play-label">Play</span>
+          </button>
+          <input id="time" type="range" min="0" step="1" value="0" aria-label="Drive playback time">
+          <output id="time-output" for="time" aria-live="off"></output>
+        </div>
+      </section>
+      <section aria-labelledby="telemetry-title">
+        <div class="section-head"><h2 id="telemetry-title">Motion telemetry</h2><span id="telemetry-method"></span></div>
+        <figure id="signals" aria-label="Telemetry for the selected drive"></figure>
+      </section>
+    </div>
+    <section class="result" aria-labelledby="results-title">
+      <div class="section-head"><h2 id="results-title">Run details</h2><span id="wall-reserve"></span></div>
+      <div class="table-scroll"><table aria-label="Planner comparison">
+        <thead><tr><th scope="col">Planner</th><th scope="col">Planning time</th><th scope="col">Time to rest</th>
+          <th scope="col">Driven distance</th><th scope="col">Min. clearance</th><th scope="col">Dwell goal error</th>
+          <th scope="col">Dwell wheel speed</th><th scope="col">Interior waypoints</th><th scope="col">Result</th></tr></thead>
+        <tbody id="metrics"></tbody>
+      </table></div>
+    </section>
+    <noscript><p>Enable JavaScript to play this simulation.</p></noscript>
+  </main>
+  <script type="application/json" id="run-data"><!-- RUN_DATA --></script>
+  <script>/* SIMULATOR */</script>
+</body>
+</html>

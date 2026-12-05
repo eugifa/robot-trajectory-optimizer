@@ -9,6 +9,7 @@ description = "Optimize reference waypoints for a torque-limited differential-dr
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
+    "matplotlib==3.10.3",
     "numpy==2.2.6",
     "scipy==1.15.3",
 ]
@@ -17,4 +18,5 @@ dependencies = [
 robot-trajectory-optimizer = "robot_trajectory_optimizer.cli:main"
 
 [tool.setuptools.package-data]
-robot_trajectory_optimizer = ["simulator.html"]
+"robot_trajectory_optimizer.simulator.viewer" = ["simulator.html", "simulator.js"]
+"robot_trajectory_optimizer.demos" = ["scenarios/*.toml"]
