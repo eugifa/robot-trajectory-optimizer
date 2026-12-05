@@ -14,6 +14,14 @@ from robot_trajectory_optimizer.simulator.runner import rollout
 
 
 class RrtTests(unittest.TestCase):
+    def test_tree_can_reach_a_goal_exactly_on_the_circle_allowance(self):
+        scene = Scenario("detour", (-4, 1.18, 0), (0, 1.18), (-6, 3, -4, 5),
+                         ((0, 0.2, 0.4),), ((-2.5, -2, 0.4, 1.5),))
+        route = solve(scene, seed=7, wall_reserve=0.6).points
+        self.assertIsNotNone(route)
+        self.assertGreater(len(route), 2)
+        np.testing.assert_array_equal(route[-1], scene.goal)
+
     def test_open_approach_has_an_accepted_drive(self):
         scenario = SCENARIOS["open-approach"]
         candidate = evaluate_reference("RRT", scenario, solve(scenario)).drive

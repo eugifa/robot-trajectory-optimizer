@@ -14,7 +14,7 @@ import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 
 from .free_space import free_regions
-from .geometry import MARGIN, ROBOT_RADIUS, Scenario
+from .geometry import BOUNDARY_ROUNDOFF, MARGIN, ROBOT_RADIUS, Scenario
 from .plan import Plan
 
 MAX_SEGMENTS = 6
@@ -31,7 +31,7 @@ def solve(scenario: Scenario, wall_reserve: float = 0.0) -> Plan:
     inset = ROBOT_RADIUS + MARGIN
     xmin, xmax, ymin, ymax = scenario.bounds
     bounds = (xmin + inset, xmax - inset, ymin + inset, ymax - inset)
-    if any(not (bounds[0] <= x <= bounds[1] and bounds[2] <= y <= bounds[3])
+    if any(min(x - bounds[0], bounds[1] - x, y - bounds[2], bounds[3] - y) < -BOUNDARY_ROUNDOFF
            for x, y in (scenario.start[:2], scenario.goal)):
         return Plan(None, "Endpoints outside the inset map", perf_counter() - started)
 

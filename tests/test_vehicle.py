@@ -76,7 +76,7 @@ class VehicleTests(unittest.TestCase):
         self.assertGreater(np.max(yaw_rate), 1.0)
         for signal, peak_accel, peak_jerk in ((speed, 2.4, 15.0), (yaw_rate, 9.0, 60.0)):
             acceleration = np.diff(signal) / dt
-            jerk = np.diff(acceleration, prepend=0.0) / dt
+            jerk = np.diff(acceleration, prepend=0.0) / 0.05  # Time between controller commands.
             self.assertLessEqual(np.max(abs(acceleration)), peak_accel + 1e-8)
             self.assertLessEqual(np.max(abs(jerk)), peak_jerk + 1e-8)
 
@@ -115,8 +115,10 @@ class VehicleTests(unittest.TestCase):
 
     def test_torques_stay_within_limits_and_final_step_can_be_shorter(self):
         run = rollout([(100.0, 0.0)], (0.0, 0.0, 0.0), duration=0.075)
+        longer = rollout([(100.0, 0.0)], (0.0, 0.0, 0.0), duration=0.1)
 
         np.testing.assert_allclose(run.times, [0.0, 0.05, 0.075])
+        np.testing.assert_array_equal(run.torques, longer.torques)
         self.assertLessEqual(np.abs(run.torques).max(), TORQUE_LIMIT)
         accelerations = run.torques.sum(axis=1) / (MASS * WHEEL_RADIUS)
         first_distance = 0.5 * accelerations[0] * 0.05**2

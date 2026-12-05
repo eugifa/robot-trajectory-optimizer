@@ -4,7 +4,7 @@ import numpy as np
 from numpy.random import Generator
 from numpy.typing import NDArray
 
-from .geometry import CIRCLE_TRACKING_RESERVE, Scenario, safety_margins
+from .geometry import BOUNDARY_ROUNDOFF, CIRCLE_TRACKING_RESERVE, Scenario, safety_margins
 from .plan import Plan
 
 STEP_SIZE = 0.8
@@ -39,7 +39,7 @@ def _find_route(
 ) -> NDArray[np.float64] | None:
     start = np.asarray(scenario.start[:2])
     goal = np.asarray(scenario.goal)
-    if any((safety_margins(scenario, [point]) < reserve).any() for point in (start, goal)):
+    if any(not _segment_is_clear(scenario, point, point, reserve) for point in (start, goal)):
         return None
 
     xmin, xmax, ymin, ymax = scenario.bounds
@@ -92,4 +92,4 @@ def _shortcut_route(
 def _segment_is_clear(
     scenario: Scenario, start: NDArray[np.float64], end: NDArray[np.float64], reserve: Reserve
 ) -> bool:
-    return bool((safety_margins(scenario, [start, end]) >= reserve).all())
+    return bool((safety_margins(scenario, [start, end]) >= reserve - BOUNDARY_ROUNDOFF).all())

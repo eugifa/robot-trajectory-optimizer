@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from .geometry import CIRCLE_TRACKING_RESERVE, MARGIN, ROBOT_RADIUS, Bounds, Scenario
+from .geometry import BOUNDARY_ROUNDOFF, CIRCLE_TRACKING_RESERVE, MARGIN, ROBOT_RADIUS, Bounds, Scenario
 
 _AXES = np.array([[-1, 0], [1, 0], [0, -1], [0, 1]], dtype=float)
 _DIAGONALS = np.array([[-1, -1], [1, 1], [-1, 1], [1, -1]]) / np.sqrt(2)
@@ -44,7 +44,12 @@ def free_regions(scenario: Scenario, bounds: Bounds, wall_reserve: float):
     corners = np.array([[left, bottom], [right, bottom], [right, top], [left, top]])
     map_limits = (corners @ normals.T).max(axis=0)
     endpoints = np.array([scenario.start[:2], scenario.goal])
-    direct = (endpoints @ normals.T).max(axis=0)
+    projections = endpoints @ normals.T
+    for limits in obstacles:
+        outside = projections[:, :len(limits)] <= limits + BOUNDARY_ROUNDOFF
+        if not outside.any(axis=1).all():
+            return normals, np.empty((0, len(normals)))
+    direct = projections.max(axis=0)
     if all((direct[:len(limits)] <= limits + _ROUNDOFF).any() for limits in obstacles):
         # The direct segment attains the length lower bound with one segment.
         return normals, direct[None, :]

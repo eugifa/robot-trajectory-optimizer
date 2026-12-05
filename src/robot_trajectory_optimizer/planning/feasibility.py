@@ -6,7 +6,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import NDArray
 
-from .geometry import MARGIN, Scenario, swept_clearances
+from ..robot.differential_drive import advance, chord_error_bounds
+from .geometry import BOUNDARY_ROUNDOFF, MARGIN, Scenario, segment_clearances
 
 if TYPE_CHECKING:
     from ..simulator.runner import Rollout
@@ -65,10 +66,43 @@ def terminal_dwell(times: NDArray[np.float64], states: NDArray[np.float64],
     return TerminalDwell(dwell_start >= times[0], goal_error, wheel_speed)
 
 
+def _drive_clearances(scenario: Scenario, rollout: Rollout) -> NDArray[np.float64]:
+    states = rollout.states
+    if len(states) == 1:
+        return segment_clearances(scenario, states[:, :2], states[:, :2])[0]
+
+    starts, ends = states[:-1], states[1:]
+    torques, dt = rollout.torques, np.diff(rollout.times)
+    error = chord_error_bounds(states, rollout.times)
+    minimum = np.full(len(scenario.obstacles) + len(scenario.walls) + 4, np.inf)
+    best_upper = minimum.copy()
+    while len(starts):
+        chords = segment_clearances(scenario, starts[:, :2], ends[:, :2])
+        lower = chords - error[:, None]
+        best_upper = np.minimum(best_upper, (chords + error[:, None]).min(axis=0))
+        # Refine potential minima to 10 µm. At the pass/fail boundary, refine
+        # down to roundoff and use the conservative lower bound.
+        threshold = MARGIN - BOUNDARY_ROUNDOFF
+        near_limit = (lower < threshold) & (best_upper >= threshold)
+        refine = ((lower < best_upper - 1e-5) | near_limit).any(axis=1) & (error > BOUNDARY_ROUNDOFF / 2)
+        if not refine.all():
+            minimum = np.minimum(minimum, lower[~refine].min(axis=0))
+        if not refine.any():
+            break
+        starts, ends, torques = starts[refine], ends[refine], torques[refine]
+        half = dt[refine] / 2
+        mid = np.array([advance(s, t, h) for s, t, h in zip(starts, torques, half)])
+        starts, ends = np.vstack((starts, mid)), np.vstack((mid, ends))
+        torques = np.tile(torques, (2, 1))
+        dt = np.tile(half, 2)
+        error = np.tile(error[refine] / 4, 2)
+    return minimum
+
+
 def assess(scenario: Scenario, rollout: Rollout) -> Assessment:
     positions = rollout.states[:, :2]
     segments = np.diff(positions, axis=0)
-    clearances = swept_clearances(scenario, positions, segments)
+    clearances = _drive_clearances(scenario, rollout)
     dwell = terminal_dwell(rollout.times, rollout.states, scenario.goal)
     clearance = float(np.min(clearances))
     margins = np.append(
@@ -77,7 +111,7 @@ def assess(scenario: Scenario, rollout: Rollout) -> Assessment:
     reason = dwell.failure or "feasible"
     if not np.isfinite(margins).all():
         reason = "rollout produced nonfinite values"
-    elif clearance < MARGIN:
+    elif clearance < MARGIN - BOUNDARY_ROUNDOFF:
         reason = "swept clearance below the required margin"
 
     return Assessment(

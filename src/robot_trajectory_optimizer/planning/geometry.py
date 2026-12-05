@@ -5,6 +5,7 @@ from numpy.typing import ArrayLike, NDArray
 
 ROBOT_RADIUS = 0.35
 MARGIN = 0.20
+BOUNDARY_ROUNDOFF = 1e-14  # Metres, for equality at a geometric boundary.
 CIRCLE_TRACKING_RESERVE = 0.03  # Extra clearance for the reference, in metres.
 Bounds = tuple[float, float, float, float]
 _FACE_PAIRS = np.triu_indices(4, k=1)
@@ -39,15 +40,9 @@ def obstacle_clearances(scenario: Scenario, positions: ArrayLike) -> NDArray[np.
     return np.column_stack((circle_distances, *wall_distances)) - ROBOT_RADIUS
 
 
-def _swept_wall_distance(
-    points: NDArray[np.float64], segments: NDArray[np.float64], wall: Bounds
-) -> float:
-    min_at_endpoints = _wall_distances(points, wall).min()
-    if not len(segments):
-        return min_at_endpoints
+def _segment_wall_distances(starts, ends, segments, wall):
     xmin, xmax, ymin, ymax = wall
     corners = np.array(((xmin, ymin), (xmin, ymax), (xmax, ymin), (xmax, ymax)))
-    starts = points[:-1]
     lengths_sq = np.einsum("nd,nd->n", segments, segments)[:, None]
     projections = np.einsum("ncd,nd->nc", corners - starts[:, None, :], segments)
     corner_projections = np.divide(
@@ -56,18 +51,21 @@ def _swept_wall_distance(
 
     # Inside, signed distance is the largest of four affine face gaps. Its minimum
     # occurs at an endpoint or where two face gaps coincide.
-    x, y = points.T
+    x, y = starts.T
     gaps = np.column_stack((xmin - x, x - xmax, ymin - y, y - ymax))
+    dx, dy = segments.T
+    gap_changes = np.column_stack((-dx, dx, -dy, dy))
     left, right = _FACE_PAIRS
     differences = gaps[:, left] - gaps[:, right]
-    changes = np.diff(differences, axis=0)
+    changes = gap_changes[:, left] - gap_changes[:, right]
     face_bisectors = np.divide(
-        -differences[:-1], changes, out=np.zeros_like(changes), where=changes != 0
+        -differences, changes, out=np.zeros_like(changes), where=changes != 0
     )
 
     fractions = np.clip(np.column_stack((corner_projections, face_bisectors)), 0, 1)
     candidates = starts[:, None, :] + fractions[..., None] * segments[:, None, :]
-    return min(min_at_endpoints, _wall_distances(candidates, wall).min())
+    candidates = np.concatenate((starts[:, None, :], ends[:, None, :], candidates), axis=1)
+    return _wall_distances(candidates, wall).min(axis=1)
 
 
 def safety_margins(scenario: Scenario, positions: ArrayLike) -> NDArray[np.float64]:
@@ -79,16 +77,25 @@ def safety_margins(scenario: Scenario, positions: ArrayLike) -> NDArray[np.float
 def swept_clearances(
     scenario: Scenario, points: NDArray[np.float64], segments: NDArray[np.float64]
 ) -> NDArray[np.float64]:
+    if not len(segments):
+        return segment_clearances(scenario, points, points)[0]
+    return segment_clearances(scenario, points[:-1], points[1:]).min(axis=0)
+
+
+def segment_clearances(
+    scenario: Scenario, starts: NDArray[np.float64], ends: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """One row per straight segment, with signed footprint clearance to each boundary."""
     xmin, xmax, ymin, ymax = scenario.bounds
-    low_x, low_y = points.min(axis=0)
-    high_x, high_y = points.max(axis=0)
+    low_x, low_y = np.minimum(starts, ends).T
+    high_x, high_y = np.maximum(starts, ends).T
     edge_clearances = (low_x - xmin, xmax - high_x, low_y - ymin, ymax - high_y)
-    wall_clearances = [_swept_wall_distance(points, segments, wall) for wall in scenario.walls]
+    segments = ends - starts
+    wall_clearances = [_segment_wall_distances(starts, ends, segments, wall) for wall in scenario.walls]
 
     circles = np.asarray(scenario.obstacles, dtype=float).reshape(-1, 3)
-    starts = points[:-1] if len(segments) else points
     offsets = circles[None, :, :2] - starts[:, None, :]
-    if len(segments) and len(circles):
+    if len(circles):
         length_squared = np.einsum("nd,nd->n", segments, segments)[:, None]
         projections = np.einsum("nod,nd->no", offsets, segments)
         fractions = np.divide(
@@ -96,6 +103,6 @@ def swept_clearances(
         )
         offsets -= np.clip(fractions, 0.0, 1.0)[:, :, None] * segments[:, None, :]
 
-    center_distances = np.hypot(offsets[:, :, 0], offsets[:, :, 1]).min(axis=0)
+    center_distances = np.hypot(offsets[:, :, 0], offsets[:, :, 1])
     circle_clearances = center_distances - circles[:, 2]
-    return np.concatenate((circle_clearances, wall_clearances, edge_clearances)) - ROBOT_RADIUS
+    return np.column_stack((circle_clearances, *wall_clearances, *edge_clearances)) - ROBOT_RADIUS

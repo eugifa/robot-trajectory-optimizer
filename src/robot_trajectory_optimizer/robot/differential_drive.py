@@ -1,5 +1,7 @@
 from math import ceil, cos, pi, sin, sqrt
 
+import numpy as np
+
 MASS = 25.0
 YAW_INERTIA = 1.53
 TRACK_WIDTH = 0.6
@@ -8,6 +10,25 @@ TORQUE_LIMIT = 6.5
 _GAUSS_NODES = ((-sqrt(3 / 5), 5 / 9), (0.0, 8 / 9), (sqrt(3 / 5), 5 / 9))
 
 State = tuple[float, float, float, float, float]
+
+
+def chord_error_bounds(states, times):
+    """Bound the distance from each held-torque arc to its straight chord, in metres."""
+    right, left = states[:, 3:5].T
+    speed = WHEEL_RADIUS * (right + left) / 2
+    yaw_rate = WHEEL_RADIUS * (right - left) / TRACK_WIDTH
+    dt = np.diff(times)
+    # Speed and yaw rate are linear over a step. Position interpolation error is
+    # bounded by dt²/8 times the maximum norm of its second derivative.
+    peak_speed = np.maximum(abs(speed[:-1]), abs(speed[1:]))
+    peak_yaw = np.maximum(abs(yaw_rate[:-1]), abs(yaw_rate[1:]))
+    acceleration = np.diff(speed) / dt
+    error = dt**2 / 8 * np.hypot(acceleration, peak_speed * peak_yaw)
+    # Without a reversal, compare points at the same fraction of arc length.
+    # The deviation is at most (arc length / 4) times the spread of unit tangents.
+    no_reversal = speed[:-1] * speed[1:] >= 0
+    turning_error = dt**2 / 4 * peak_speed * peak_yaw
+    return np.where(no_reversal, np.minimum(error, turning_error), error)
 
 
 def body_accelerations(torques: tuple[float, float]) -> tuple[float, float]:

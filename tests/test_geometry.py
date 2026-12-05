@@ -4,7 +4,8 @@ import numpy as np
 
 from robot_trajectory_optimizer.planning.feasibility import assess
 from robot_trajectory_optimizer.planning.geometry import Scenario, obstacle_clearances, safety_margins
-from robot_trajectory_optimizer.simulator.runner import Rollout
+from robot_trajectory_optimizer.robot.differential_drive import advance
+from robot_trajectory_optimizer.simulator.runner import Rollout, rollout
 
 
 def scenario(*, obstacles=(), walls=(), bounds=(-3.0, 3.0, -3.0, 3.0), goal=(1.0, 0.0)):
@@ -20,6 +21,33 @@ def trajectory(times, states):
 
 
 class GeometryTests(unittest.TestCase):
+    def test_turn_crossing_the_margin_between_controller_updates(self):
+        start, goal = (2.0, 2.0, 0.25), (7.0, 2.0)
+        run = rollout([goal], start)
+        for top, expected in ((2.5797114, False), (2.5797314, True)):
+            for kind in ("map edge", "wall"):
+                with self.subTest(top=top, kind=kind):
+                    walls = ((0, 9, top, 4),) if kind == "wall" else ()
+                    bounds = (0, 9, 0, 5 if walls else top)
+                    scene = Scenario(kind, start, goal, bounds, (), walls)
+                    self.assertGreaterEqual(min(safety_margins(scene, run.states[:, :2])), 0)
+                    self.assertEqual(assess(scene, run).feasible, expected)
+
+    def test_bowed_drive_crosses_a_circle_margin_between_samples(self):
+        scene = Scenario("circle", (2, 2, 0.25), (7, 2), (0, 9, 0, 5), ((2.04358, 2.76940, 0.21),))
+        run = rollout([scene.goal], scene.start)
+        self.assertGreater(min(safety_margins(scene, run.states[:, :2])), 0)
+        self.assertLess(assess(scene, run).clearance, 0.20)
+
+    def test_straight_reversal_can_cross_the_margin_and_return_to_its_start(self):
+        state = (1.0, 0, 0, 20, 20)
+        torque = (-1.25, -1.25)  # Brake from 1 m/s to -1 m/s in one second.
+        motion = Rollout(np.array([state, advance(state, torque, 1)]),
+                         np.array([0.0, 1.0]), np.array([torque]))
+        scene = scenario(bounds=(-3, 1.79, -3, 3))
+        self.assertAlmostEqual(motion.states[-1, 0], state[0])
+        self.assertAlmostEqual(assess(scene, motion).clearance, 0.19, delta=1e-5)
+
     def test_swept_wall_detects_crossing_between_clear_samples(self):
         test_scenario = scenario(walls=((-0.25, 0.25, -1.0, 1.0),))
         ends = [(-1, 0), (1, 0)]

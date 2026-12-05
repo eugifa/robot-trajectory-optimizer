@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -10,6 +11,30 @@ from robot_trajectory_optimizer.planning.rrt import solve as solve_rrt
 
 
 class WaypointPlannerTests(unittest.TestCase):
+    def test_exact_decimal_clearance_is_legal_for_both_planners(self):
+        for shortfall, legal in ((0.0, True), (1e-8, False)):
+            scenes = (
+                Scenario("circle", (-2, 1.18, 0), (0, 1.18 - shortfall),
+                         (-3, 3, -2, 3), ((0, 0.2, 0.4),)),
+                Scenario("edge", (0.7 - shortfall, 1.5, 0), (2, 1.5), (0.15, 4, 0, 3), ()),
+            )
+            for scene in scenes:
+                for planner in (solve, solve_rrt):
+                    with self.subTest(scene=scene.name, planner=planner.__module__, shortfall=shortfall):
+                        route = planner(scene, wall_reserve=0.6).points
+                        if legal:
+                            np.testing.assert_allclose(route, [scene.start[:2], scene.goal])
+                        else:
+                            self.assertIsNone(route)
+
+    def test_blocked_endpoints_are_rejected_before_partitioning_free_space(self):
+        for start, goal in (((2.96, 2, 0), (8, 8)), ((8, 8, 0), (2.96, 2))):
+            scene = Scenario("blocked endpoint", start, goal, (0, 10, 0, 10),
+                             ((2, 2, 0.4), (6, 6, 0.3)))
+            with patch("robot_trajectory_optimizer.planning.free_space._clip",
+                       side_effect=AssertionError("partitioned an impossible map")):
+                self.assertEqual(solve(scene).status, "Infeasible")
+
     def test_pocket_route_connects_the_endpoints_with_clearance(self):
         scenario = SCENARIOS["pocket-exit"]
         plan = solve(scenario, wall_reserve=0.60)
