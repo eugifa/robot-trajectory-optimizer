@@ -1,7 +1,7 @@
 """Choose differential-drive reference waypoints with a mixed-integer linear program.
 
 Coordinates are continuous. Active segments must share an exterior half-plane
-with respect to each padded rectangle: both endpoints stay on the same safe side.
+with respect to each padded obstacle: both endpoints stay on the same safe side.
 The length model uses the largest of 32 directional projections per segment.
 Within the best millimetre bin of total modelled length, prefer fewer segments.
 """
@@ -13,7 +13,7 @@ from time import perf_counter
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 
-from .geometry import Bounds as Rectangle
+from .free_space import free_regions
 from .geometry import MARGIN, ROBOT_RADIUS, Scenario
 from .plan import Plan
 
@@ -21,40 +21,6 @@ MAX_SEGMENTS = 6
 DIRECTIONS = 32
 LENGTH_BIN = 0.001
 CLEARANCE_EPS = 0.0001  # 0.1 mm of room for the solver's feasibility tolerance.
-
-
-def _separated(first: Rectangle, second: Rectangle) -> bool:
-    return (first[1] <= second[0] or first[0] >= second[1] or
-            first[3] <= second[2] or first[2] >= second[3])
-
-
-def _free_rectangles(bounds: Rectangle, obstacles: list[Rectangle]) -> list[Rectangle]:
-    """Intersect the map with one exterior half-plane of each obstacle."""
-    rectangles = [bounds]
-    for obstacle in obstacles:
-        left, right, bottom, top = obstacle
-        pieces = set()
-        for rect in rectangles:
-            if _separated(rect, obstacle):
-                pieces.add(rect)
-                continue
-            xmin, xmax, ymin, ymax = rect
-            if xmin <= left:
-                pieces.add((xmin, left, ymin, ymax))
-            if right <= xmax:
-                pieces.add((right, xmax, ymin, ymax))
-            if ymin <= bottom:
-                pieces.add((xmin, xmax, ymin, bottom))
-            if top <= ymax:
-                pieces.add((xmin, xmax, top, ymax))
-
-        # A containing rectangle permits every segment of its subsets.
-        rectangles = [
-            rect for rect in sorted(pieces)
-            if not any(other != rect and other[0] <= rect[0] and rect[1] <= other[1]
-                       and other[2] <= rect[2] and rect[3] <= other[3] for other in pieces)
-        ]
-    return rectangles
 
 
 def solve(scenario: Scenario, wall_reserve: float = 0.0) -> Plan:
@@ -69,20 +35,10 @@ def solve(scenario: Scenario, wall_reserve: float = 0.0) -> Plan:
            for x, y in (scenario.start[:2], scenario.goal)):
         return Plan(None, "Endpoints outside the inset map", perf_counter() - started)
 
-    pad = inset + wall_reserve
-    boxes = [(l - pad, r + pad, b - pad, t + pad) for l, r, b, t in scenario.walls]
-    for x, y, radius in scenario.obstacles:
-        boxes.append((x - radius - inset, x + radius + inset, y - radius - inset, y + radius + inset))
-    xlo, xhi = sorted((scenario.start[0], scenario.goal[0]))
-    ylo, yhi = sorted((scenario.start[1], scenario.goal[1]))
-    direct = (xlo, xhi, ylo, yhi)
-    # A clear direct segment attains the length lower bound with one segment.
-    rectangles = np.asarray([direct] if all(_separated(direct, box) for box in boxes)
-                            else _free_rectangles(bounds, boxes))
-    if not len(rectangles):
+    faces, regions = free_regions(scenario, bounds, wall_reserve)
+    if not len(regions):
         return Plan(None, "Infeasible", perf_counter() - started)
-
-    n = min(MAX_SEGMENTS, len(rectangles))
+    n = min(MAX_SEGMENTS, len(regions))
     next_index = count()
 
     def variables(*shape):
@@ -91,7 +47,7 @@ def solve(scenario: Scenario, wall_reserve: float = 0.0) -> Plan:
     xy = variables(n + 1, 2)
     length = variables(n)
     used = variables(n)
-    selected = variables(n, len(rectangles))
+    selected = variables(n, len(regions))
     length_bin = next(next_index)
     size = length_bin + 1
     lower, upper = np.zeros(size), np.full(size, np.inf)
@@ -100,19 +56,19 @@ def solve(scenario: Scenario, wall_reserve: float = 0.0) -> Plan:
     upper[used] = upper[selected] = 1
     lower[used[0]] = 1
 
-    left, right, bottom, top = rectangles.T
-
-    def contains(x, y):
-        return (left <= x) & (x <= right) & (bottom <= y) & (y <= top)
-
-    at_start = contains(*scenario.start[:2])
-    at_goal = contains(*scenario.goal)
+    at_start = (faces @ scenario.start[:2] <= regions + 1e-10).all(axis=1)
+    at_goal = (faces @ scenario.goal <= regions + 1e-10).all(axis=1)
     if not at_start.any() or not at_goal.any():
         return Plan(None, "Infeasible", perf_counter() - started)
-    # A route that enters a start rectangle later could have started there directly.
-    upper[selected[0, ~at_start]] = 0
+    # Entering a second region containing the start would add a redundant segment.
     upper[selected[1:, at_start]] = 0
-    upper[selected[-1, ~at_goal]] = 0
+    # Two convex polygons intersect unless an edge normal separates them.
+    opposite = np.argmin(faces @ faces.T, axis=1)
+    adjacent = (regions[:, None, :] + regions[:, opposite][None, :, :] >= -1e-10).all(axis=2)
+    for reachable, slots in ((at_start, selected), (at_goal, selected[::-1])):
+        for choices in slots:
+            upper[choices[~reachable]] = 0
+            reachable = adjacent[reachable].any(axis=0)
 
     lower[xy] = (bounds[0], bounds[2])
     upper[xy] = (bounds[1], bounds[3])
@@ -134,24 +90,29 @@ def solve(scenario: Scenario, wall_reserve: float = 0.0) -> Plan:
         choices = selected[i]
         constrain([*choices, used[i]], [*np.ones(len(choices)), -1], 0, 0)
         if i + 1 < n:
-            # Continue exactly when the selected rectangle does not contain the goal.
+            # Continue exactly when the selected region does not contain the goal.
             onward = choices[~at_goal]
             constrain([*onward, used[i + 1]], [*np.ones(len(onward)), -1], 0, 0)
         for nx, ny in normals:
             constrain([*xy[i], *xy[i + 1], length[i]], [-nx, -ny, nx, ny, -1], 0)
 
-        # Both endpoints lie in the selected rectangle. With no selection they equal the goal.
-        for side, (axis, sign) in enumerate(((0, -1), (0, 1), (1, -1), (1, 1))):
-            goal_bound = sign * scenario.goal[axis]
-            offsets = goal_bound - sign * rectangles[:, side]
+        # Both endpoints lie in the selected region. With no selection they equal the goal.
+        for side, face in enumerate(faces):
+            goal_bound = face @ scenario.goal
+            offsets = goal_bound - regions[:, side]
             for j in (i, i + 1):
-                indices, weights = [xy[j, axis], *choices], [sign, *offsets]
+                indices, weights = [*xy[j], *choices], [*face, *offsets]
                 if 0 < j < n:
                     indices.append(used[j])
                     weights.append(CLEARANCE_EPS)
                 constrain(indices, weights, goal_bound)
 
-    # A revisit can be shortcut inside the rectangle with no greater length and fewer segments.
+        if i + 1 < n:
+            for region in np.flatnonzero(~at_goal & (upper[choices] > 0)):
+                neighbors = selected[i + 1, adjacent[region]]
+                constrain([choices[region], *neighbors], [1, *(-np.ones(len(neighbors)))], 0)
+
+    # A revisit can be shortcut inside the region with no greater length and fewer segments.
     for visits in selected.T:
         constrain(visits, np.ones(n), 1)
     constrain([*length, length_bin], [*np.ones(n), -LENGTH_BIN], 0)

@@ -4,7 +4,7 @@ import numpy as np
 from numpy.random import Generator
 from numpy.typing import NDArray
 
-from .geometry import Scenario, safety_margins
+from .geometry import CIRCLE_TRACKING_RESERVE, Scenario, safety_margins
 from .plan import Plan
 
 STEP_SIZE = 0.8
@@ -15,20 +15,17 @@ Reserve = float | NDArray[np.float64]
 
 
 def solve(scenario: Scenario, seed: int = 7, *, wall_reserve: float | None = None) -> Plan:
-    """Find one reference. An explicit reserve adds clearance only to walls."""
+    """Find one reference while reserving tracking room around circles."""
     started = perf_counter()
-    direct_reserve: Reserve = 0.0
-    tree_reserve: Reserve = TRACKING_RESERVE
-    if wall_reserve is not None:
-        if not np.isfinite(wall_reserve) or wall_reserve < 0:
-            raise ValueError("Wall reserve must be finite and nonnegative.")
-        # safety_margins orders its entries as circles, walls, then four map edges.
-        margins = np.zeros(len(scenario.obstacles) + len(scenario.walls) + 4)
-        margins[len(scenario.obstacles):-4] = wall_reserve
-        direct_reserve = tree_reserve = margins
+    if wall_reserve is not None and (not np.isfinite(wall_reserve) or wall_reserve < 0):
+        raise ValueError("Wall reserve must be finite and nonnegative.")
+    margins = np.zeros(len(scenario.obstacles) + len(scenario.walls) + 4)
+    margins[:len(scenario.obstacles)] = CIRCLE_TRACKING_RESERVE
+    margins[len(scenario.obstacles):-4] = wall_reserve or 0.0
+    tree_reserve = TRACKING_RESERVE if wall_reserve is None else margins
 
     direct = np.asarray((scenario.start[:2], scenario.goal), dtype=float)
-    if _segment_is_clear(scenario, direct[0], direct[1], direct_reserve):
+    if _segment_is_clear(scenario, direct[0], direct[1], margins):
         points = direct
     else:
         route = _find_route(scenario, np.random.default_rng(seed), tree_reserve)

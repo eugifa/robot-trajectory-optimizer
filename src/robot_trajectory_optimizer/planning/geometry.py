@@ -5,6 +5,7 @@ from numpy.typing import ArrayLike, NDArray
 
 ROBOT_RADIUS = 0.35
 MARGIN = 0.20
+CIRCLE_TRACKING_RESERVE = 0.03  # Extra clearance for the reference, in metres.
 Bounds = tuple[float, float, float, float]
 _FACE_PAIRS = np.triu_indices(4, k=1)
 

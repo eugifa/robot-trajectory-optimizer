@@ -3,8 +3,10 @@ import unittest
 import numpy as np
 
 from robot_trajectory_optimizer.demos.catalog import SCENARIOS
-from robot_trajectory_optimizer.planning.geometry import Scenario, safety_margins
+from robot_trajectory_optimizer.planning.evaluation import evaluate_reference
+from robot_trajectory_optimizer.planning.geometry import CIRCLE_TRACKING_RESERVE, Scenario, safety_margins
 from robot_trajectory_optimizer.planning.mixed_integer import solve
+from robot_trajectory_optimizer.planning.rrt import solve as solve_rrt
 
 
 class WaypointPlannerTests(unittest.TestCase):
@@ -47,11 +49,34 @@ class WaypointPlannerTests(unittest.TestCase):
         self.assertGreaterEqual(wall, 0.60)
         self.assertGreaterEqual(min(edges), 0.0)
 
-    def test_circle_map_has_a_reference_clear_of_the_actual_circles(self):
-        scenario = SCENARIOS["offset-gate"]
-        plan = solve(scenario)
-        self.assertIsNotNone(plan.points, plan.status)
-        self.assertGreaterEqual(min(safety_margins(scenario, plan.points)), 0.0)
+    def test_drives_on_circle_maps_preserve_the_required_clearance(self):
+        for name in ("offset-gate", "split-island", "staggered-gates"):
+            with self.subTest(name=name):
+                scenario = SCENARIOS[name]
+                plan = solve(scenario, wall_reserve=0.60)
+                self.assertEqual(plan.status, "Optimal")
+                circle_margins = safety_margins(scenario, plan.points)[:len(scenario.obstacles)]
+                self.assertGreaterEqual(min(circle_margins), CIRCLE_TRACKING_RESERVE - 1e-7)
+                self.assertTrue(evaluate_reference("MILP", scenario, plan).drive.assessment.feasible)
+
+    def test_direct_diagonal_beside_a_circle_can_use_the_corner_of_its_bounding_square(self):
+        scenario = Scenario("diagonal", (0, 1.56, 0), (1.56, 0), (-3, 3, -3, 3), ((0, 0, 0.5),))
+        np.testing.assert_allclose(solve(scenario).points, [scenario.start[:2], scenario.goal])
+
+    def test_both_planners_reserve_room_along_the_whole_segment(self):
+        scenario = Scenario("near-tangent", (-2, 1.06, 0), (2, 1.06), (-3, 3, -3, 3),
+                            ((0, 0, 0.5),), ((-1, 1, -3, -2.7),))
+        direct = [scenario.start[:2], scenario.goal]
+        self.assertGreater(safety_margins(scenario, direct)[0], 0)
+        for planner in (solve, solve_rrt):
+            with self.subTest(planner=planner.__module__):
+                route = planner(scenario, wall_reserve=0.60).points
+                self.assertIsNotNone(route)
+                self.assertGreater(len(route), 2)
+                circle, wall, *edges = safety_margins(scenario, route)
+                self.assertGreaterEqual(circle, CIRCLE_TRACKING_RESERVE - 1e-7)
+                self.assertGreaterEqual(wall, 0.60 - 1e-7)
+                self.assertGreaterEqual(min(edges), -1e-7)
 
     def test_diagonal_past_a_wall_corner_still_requires_a_shared_safe_side(self):
         # The direct line clears the wall, but the start is left of it and the goal is below it.

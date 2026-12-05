@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from ...planning.geometry import MARGIN, ROBOT_RADIUS, Scenario
+from ...planning.geometry import CIRCLE_TRACKING_RESERVE, MARGIN, ROBOT_RADIUS, Scenario
 from ...planning.evaluation import Attempt
 from .figures import telemetry_signals, telemetry_svg
 
@@ -51,6 +51,7 @@ def write_simulator(path: Path, scenario: Scenario, seed: int, solutions: tuple[
         "margin": MARGIN,
         "seed": seed,
         "wall_reserve": wall_reserve,
+        "circle_tracking_reserve": CIRCLE_TRACKING_RESERVE,
         "direct_xy": direct_xy.tolist(),
         "solutions": [_solution_data(solution, scenario) for solution in solutions],
     }

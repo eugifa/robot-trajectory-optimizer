@@ -13,7 +13,10 @@ const selected = () => run.solutions[view.index].drive;
 const samples = () => selected().times;
 const endTime = () => samples().at(-1);
 byId("map-name").textContent = scenarioName;
-byId("wall-reserve").textContent = "Wall reserve " + run.wall_reserve + " m";
+const reserves = [];
+if (run.walls.length) reserves.push("Wall reserve " + run.wall_reserve + " m");
+if (run.obstacles.length) reserves.push("Circle tracking allowance " + run.circle_tracking_reserve + " m");
+byId("wall-reserve").textContent = reserves.join(" · ");
 
 function sampleAt(time) {
   const times = samples();

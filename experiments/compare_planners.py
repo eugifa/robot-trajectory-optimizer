@@ -6,12 +6,12 @@ from pathlib import Path
 
 import numpy as np
 
-from mixed_integer_waypoints import MAPS
 from robot_trajectory_optimizer.demos.catalog import SCENARIOS
 from robot_trajectory_optimizer.planning.evaluation import evaluate_reference
 from robot_trajectory_optimizer.planning.mixed_integer import solve
 from robot_trajectory_optimizer.planning.rrt import solve as solve_rrt
 
+DEFAULT_MAPS = ("open-approach", "wall-detour", "pocket-exit")
 SEEDS = range(20)
 # None keeps each planner's native clearance policy.
 CASES = (("MILP", None), ("RRT", None), ("MILP", 0.60), ("RRT", 0.60))
@@ -40,7 +40,7 @@ def attempt(scenario, method, reserve, seed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--all-maps", action="store_true", help="Benchmark every map in the demo catalog")
-    maps = SCENARIOS if parser.parse_args().all_maps else MAPS
+    maps = SCENARIOS if parser.parse_args().all_maps else DEFAULT_MAPS
     rows = []
     for name in maps:
         scenario = SCENARIOS[name]
