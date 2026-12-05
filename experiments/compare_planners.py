@@ -1,5 +1,6 @@
-"""Measure reference planning and closed-loop validation on the three prototype maps."""
+"""Measure reference planning and closed-loop validation across the demo maps."""
 
+import argparse
 import csv
 from pathlib import Path
 
@@ -37,8 +38,11 @@ def attempt(scenario, method, reserve, seed):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--all-maps", action="store_true", help="Benchmark every map in the demo catalog")
+    maps = SCENARIOS if parser.parse_args().all_maps else MAPS
     rows = []
-    for name in MAPS:
+    for name in maps:
         scenario = SCENARIOS[name]
         for method, reserve in CASES:
             attempt(scenario, method, reserve, len(SEEDS))  # Untimed warm-up for this case.
@@ -54,13 +58,14 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
 
-    print("map            method policy     feasible   median ms   p95 ms   max ms")
+    print("map            method policy     feasible   plan ms   total ms   p95 ms   max ms")
     for name, method, policy in dict.fromkeys((r["scenario"], r["method"], r["policy"]) for r in rows):
         group = [r for r in rows if (r["scenario"], r["method"], r["policy"]) == (name, method, policy)]
         times = [r["total_ms"] for r in group]
+        plan_ms = np.median([r["plan_ms"] for r in group])
         passed = sum(r["outcome"] == "feasible" for r in group)
         print(f"{name:14} {method:6} {policy:10} {passed:2}/{len(group):<2}"
-              f" {np.median(times):11.1f} {np.percentile(times, 95):8.1f} {max(times):8.1f}")
+              f" {plan_ms:9.1f} {np.median(times):10.1f} {np.percentile(times, 95):8.1f} {max(times):8.1f}")
     print(output)
 
 

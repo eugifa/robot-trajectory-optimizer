@@ -7,12 +7,13 @@ Within the best millimetre bin of total modelled length, prefer fewer segments.
 """
 
 from itertools import count, islice
-from math import hypot, prod
+from math import prod
 from time import perf_counter
 
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 
+from .geometry import Bounds as Rectangle
 from .geometry import MARGIN, ROBOT_RADIUS, Scenario
 from .plan import Plan
 
@@ -22,16 +23,66 @@ LENGTH_BIN = 0.001
 CLEARANCE_EPS = 0.0001  # 0.1 mm of room for the solver's feasibility tolerance.
 
 
+def _separated(first: Rectangle, second: Rectangle) -> bool:
+    return (first[1] <= second[0] or first[0] >= second[1] or
+            first[3] <= second[2] or first[2] >= second[3])
+
+
+def _free_rectangles(bounds: Rectangle, obstacles: list[Rectangle]) -> list[Rectangle]:
+    """Intersect the map with one exterior half-plane of each obstacle."""
+    rectangles = [bounds]
+    for obstacle in obstacles:
+        left, right, bottom, top = obstacle
+        pieces = set()
+        for rect in rectangles:
+            if _separated(rect, obstacle):
+                pieces.add(rect)
+                continue
+            xmin, xmax, ymin, ymax = rect
+            if xmin <= left:
+                pieces.add((xmin, left, ymin, ymax))
+            if right <= xmax:
+                pieces.add((right, xmax, ymin, ymax))
+            if ymin <= bottom:
+                pieces.add((xmin, xmax, ymin, bottom))
+            if top <= ymax:
+                pieces.add((xmin, xmax, top, ymax))
+
+        # A containing rectangle permits every segment of its subsets.
+        rectangles = [
+            rect for rect in sorted(pieces)
+            if not any(other != rect and other[0] <= rect[0] and rect[1] <= other[1]
+                       and other[2] <= rect[2] and rect[3] <= other[3] for other in pieces)
+        ]
+    return rectangles
+
+
 def solve(scenario: Scenario, wall_reserve: float = 0.0) -> Plan:
     """Choose active segments and continuous waypoint coordinates in a single MILP."""
     if not np.isfinite(wall_reserve) or wall_reserve < 0:
         raise ValueError("Wall reserve must be finite and nonnegative.")
     started = perf_counter()
-    # Enclose circular obstacles in boxes for planning; the driven footprint uses the true circles.
-    boxes = list(scenario.walls) + [
-        (x - radius, x + radius, y - radius, y + radius) for x, y, radius in scenario.obstacles
-    ]
-    n = MAX_SEGMENTS
+    inset = ROBOT_RADIUS + MARGIN
+    xmin, xmax, ymin, ymax = scenario.bounds
+    bounds = (xmin + inset, xmax - inset, ymin + inset, ymax - inset)
+    if any(not (bounds[0] <= x <= bounds[1] and bounds[2] <= y <= bounds[3])
+           for x, y in (scenario.start[:2], scenario.goal)):
+        return Plan(None, "Endpoints outside the inset map", perf_counter() - started)
+
+    pad = inset + wall_reserve
+    boxes = [(l - pad, r + pad, b - pad, t + pad) for l, r, b, t in scenario.walls]
+    for x, y, radius in scenario.obstacles:
+        boxes.append((x - radius - inset, x + radius + inset, y - radius - inset, y + radius + inset))
+    xlo, xhi = sorted((scenario.start[0], scenario.goal[0]))
+    ylo, yhi = sorted((scenario.start[1], scenario.goal[1]))
+    direct = (xlo, xhi, ylo, yhi)
+    # A clear direct segment attains the length lower bound with one segment.
+    rectangles = np.asarray([direct] if all(_separated(direct, box) for box in boxes)
+                            else _free_rectangles(bounds, boxes))
+    if not len(rectangles):
+        return Plan(None, "Infeasible", perf_counter() - started)
+
+    n = min(MAX_SEGMENTS, len(rectangles))
     next_index = count()
 
     def variables(*shape):
@@ -40,78 +91,76 @@ def solve(scenario: Scenario, wall_reserve: float = 0.0) -> Plan:
     xy = variables(n + 1, 2)
     length = variables(n)
     used = variables(n)
-    side = variables(n, len(boxes), 4)
+    selected = variables(n, len(rectangles))
     length_bin = next(next_index)
     size = length_bin + 1
     lower, upper = np.zeros(size), np.full(size, np.inf)
     integer = np.zeros(size, dtype=int)
-    integer[used] = integer[side] = integer[length_bin] = 1
-    upper[used] = upper[side] = 1
+    integer[used] = integer[selected] = integer[length_bin] = 1
+    upper[used] = upper[selected] = 1
     lower[used[0]] = 1
 
-    xmin, xmax, ymin, ymax = scenario.bounds
-    inset = ROBOT_RADIUS + MARGIN
-    box_lo = np.array([xmin + inset, ymin + inset])
-    box_hi = np.array([xmax - inset, ymax - inset])
-    if np.any(box_hi < box_lo) or any(
-        np.any(p < box_lo) or np.any(p > box_hi)
-        for p in (np.array(scenario.start[:2]), np.array(scenario.goal))
-    ):
-        return Plan(None, "Endpoints outside the inset map", perf_counter() - started, None)
-    lower[xy], upper[xy] = box_lo, box_hi
+    left, right, bottom, top = rectangles.T
+
+    def contains(x, y):
+        return (left <= x) & (x <= right) & (bottom <= y) & (y <= top)
+
+    at_start = contains(*scenario.start[:2])
+    at_goal = contains(*scenario.goal)
+    if not at_start.any() or not at_goal.any():
+        return Plan(None, "Infeasible", perf_counter() - started)
+    # A route that enters a start rectangle later could have started there directly.
+    upper[selected[0, ~at_start]] = 0
+    upper[selected[1:, at_start]] = 0
+    upper[selected[-1, ~at_goal]] = 0
+
+    lower[xy] = (bounds[0], bounds[2])
+    upper[xy] = (bounds[1], bounds[3])
     lower[xy[0]] = upper[xy[0]] = scenario.start[:2]
     lower[xy[-1]] = upper[xy[-1]] = scenario.goal
 
-    rows, limits = [], []
+    rows, row_lower, row_upper = [], [], []
 
-    def at_most(indices, coefficients, limit):
+    def constrain(indices, coefficients, upper_bound, lower_bound=-np.inf):
         row = np.zeros(size)
         row[indices] = coefficients
         rows.append(row)
-        limits.append(limit)
+        row_lower.append(lower_bound)
+        row_upper.append(upper_bound)
 
-    diagonal = hypot(*(box_hi - box_lo))
     angles = 2 * np.pi * np.arange(DIRECTIONS) / DIRECTIONS
     normals = np.column_stack((np.cos(angles), np.sin(angles)))
     for i in range(n):
-        # Zero-length inactive segments form a suffix at the fixed goal.
-        at_most([length[i], used[i]], [1, -diagonal], 0)
-        if i:
-            at_most([used[i], used[i - 1]], [1, -1], 0)
-            # Only an active outgoing segment makes this point an interior waypoint.
-            for axis in range(2):
-                at_most([xy[i, axis], used[i]], [1, CLEARANCE_EPS], box_hi[axis])
-                at_most([xy[i, axis], used[i]], [-1, CLEARANCE_EPS], -box_lo[axis])
+        choices = selected[i]
+        constrain([*choices, used[i]], [*np.ones(len(choices)), -1], 0, 0)
+        if i + 1 < n:
+            # Continue exactly when the selected rectangle does not contain the goal.
+            onward = choices[~at_goal]
+            constrain([*onward, used[i + 1]], [*np.ones(len(onward)), -1], 0, 0)
         for nx, ny in normals:
-            at_most([*xy[i], *xy[i + 1], length[i]], [-nx, -ny, nx, ny, -1], 0)
+            constrain([*xy[i], *xy[i + 1], length[i]], [-nx, -ny, nx, ny, -1], 0)
 
-        for wall_index, (left, right, bottom, top) in enumerate(boxes):
-            padding = inset + (wall_reserve if wall_index < len(scenario.walls) else 0.0)
-            faces = ((0, 1, left - padding), (0, -1, -right - padding),
-                     (1, 1, bottom - padding), (1, -1, -top - padding))
-            choices = side[i, wall_index]
-            at_most([used[i], *choices], [1, -1, -1, -1, -1], 0)
-            for flag, (axis, sign, bound) in zip(choices, faces, strict=True):
-                # If selected, this face must separate both endpoints from the wall.
-                minimum, maximum = sorted((sign * box_lo[axis], sign * box_hi[axis]))
-                if minimum > bound:
-                    upper[flag] = 0
-                    continue
-                big_m = max(0.0, maximum + CLEARANCE_EPS - bound)
-                for j in (i, i + 1):
-                    indices, weights = [xy[j, axis], flag], [sign, big_m]
-                    if 0 < j < n:
-                        indices.append(used[j])
-                        weights.append(CLEARANCE_EPS)
-                    at_most(indices, weights, bound + big_m)
+        # Both endpoints lie in the selected rectangle. With no selection they equal the goal.
+        for side, (axis, sign) in enumerate(((0, -1), (0, 1), (1, -1), (1, 1))):
+            goal_bound = sign * scenario.goal[axis]
+            offsets = goal_bound - sign * rectangles[:, side]
+            for j in (i, i + 1):
+                indices, weights = [xy[j, axis], *choices], [sign, *offsets]
+                if 0 < j < n:
+                    indices.append(used[j])
+                    weights.append(CLEARANCE_EPS)
+                constrain(indices, weights, goal_bound)
 
-    at_most([*length, length_bin], [*np.ones(n), -LENGTH_BIN], 0)
+    # A revisit can be shortcut inside the rectangle with no greater length and fewer segments.
+    for visits in selected.T:
+        constrain(visits, np.ones(n), 1)
+    constrain([*length, length_bin], [*np.ones(n), -LENGTH_BIN], 0)
     cost = np.zeros(size)
-    cost[length_bin] = n + 1
+    cost[length_bin] = MAX_SEGMENTS + 1
     cost[used] = 1  # Fewest segments within the best millimetre length bin.
     result = milp(
         cost, integrality=integer, bounds=Bounds(lower, upper),
-        constraints=LinearConstraint(rows, -np.inf, limits),
+        constraints=LinearConstraint(rows, row_lower, row_upper),
         options={"mip_rel_gap": 0.0, "time_limit": 60.0},
     )
     status = {0: "Optimal", 2: "Infeasible", 3: "Unbounded"}.get(result.status, result.message)

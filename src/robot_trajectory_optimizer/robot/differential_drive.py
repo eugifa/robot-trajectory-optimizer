@@ -10,17 +10,20 @@ _GAUSS_NODES = ((-sqrt(3 / 5), 5 / 9), (0.0, 8 / 9), (sqrt(3 / 5), 5 / 9))
 State = tuple[float, float, float, float, float]
 
 
+def body_accelerations(torques: tuple[float, float]) -> tuple[float, float]:
+    right, left = torques
+    forward_force = (right + left) / WHEEL_RADIUS
+    yaw_torque = (TRACK_WIDTH / 2.0) * (right - left) / WHEEL_RADIUS
+    return forward_force / MASS, yaw_torque / YAW_INERTIA
+
+
 def advance(state: State, torques: tuple[float, float], step_time: float) -> State:
     """Advance the pose and right/left wheel speeds by one integration step."""
     x, y, heading, right_speed, left_speed = state
-    right_torque, left_torque = torques
     half_track = TRACK_WIDTH / 2.0
-    forward_force = (right_torque + left_torque) / WHEEL_RADIUS
-    yaw_torque = half_track * (right_torque - left_torque) / WHEEL_RADIUS
     speed = WHEEL_RADIUS * (right_speed + left_speed) / 2.0
     yaw_rate = WHEEL_RADIUS * (right_speed - left_speed) / TRACK_WIDTH
-    acceleration = forward_force / MASS
-    yaw_acceleration = yaw_torque / YAW_INERTIA
+    acceleration, yaw_acceleration = body_accelerations(torques)
     final_yaw_rate = yaw_rate + step_time * yaw_acceleration
 
     # Held torque gives linear speed and quadratic heading. Integrate their XY projection.

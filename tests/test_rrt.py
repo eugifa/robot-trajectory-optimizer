@@ -67,13 +67,12 @@ class RrtTests(unittest.TestCase):
             self.assertIsNone(solve(scenario).points)
         self.assertEqual(tree.call_count, 1)
 
-    def test_curved_offset_gate_drive_misses_the_margin(self):
+    def test_damped_follower_clears_the_offset_gate_on_seed_13(self):
         scenario = SCENARIOS["offset-gate"]
         plan = solve(scenario, seed=13, wall_reserve=0.60)
         drive = evaluate_reference("RRT", scenario, plan).drive
-        self.assertFalse(drive.assessment.feasible)
-        # 64 physics substeps per held torque give 0.158248 m on this reference.
-        self.assertAlmostEqual(drive.assessment.clearance, 0.158248, places=5)
+        self.assertTrue(drive.assessment.feasible, drive.assessment.reason)
+        self.assertGreaterEqual(drive.assessment.clearance, 0.20)
 
     def test_geometric_clearance_alone_does_not_accept_a_drive(self):
         scenario = Scenario(

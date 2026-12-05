@@ -60,10 +60,12 @@ def rollout(
 
     points = targets.tolist()
     target_index = 0
+    command = (0.0, 0.0)
     for step in range(step_count):
-        target_index, command = wheel_torques(state, points, target_index, wrap_heading_error=wrap_heading_error)
-        torques[step] = command
         step_time = last_step if step == step_count - 1 else dt
+        target_index, command = wheel_torques(state, points, target_index, wrap_heading_error=wrap_heading_error,
+                                              previous_torques=command, dt=step_time)
+        torques[step] = command
         state = advance(state, command, step_time)
         states[step + 1] = state
         end = step + 2
